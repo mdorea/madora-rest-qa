@@ -1216,6 +1216,42 @@ body.modo-tela-qr #app, body.modo-tela-qr #tela-login { display: none !important
     },
   });
 
+  // 1b) VENDAS STONE — layout novo do portal (CNPJ;LOJA;...;IDENTIFICADOR DA COBRANÇA;...;ÚLTIMO STATUS)
+  LEITORES.push({
+    tipo: 'vendas_stone',
+    rotulo: 'Vendas — maquininhas Stone',
+    reconhece: (l) => acharCabecalho(l, ['IDENTIFICADOR DA COBRANÇA', 'FORMA DE PAGAMENTO', 'VALOR BRUTO', 'VALOR LÍQUIDO']),
+    ler(linhas, cab) {
+      const c = cab.col;
+      const vendas = [], avisos = [];
+      let ignoradas = 0;
+      for (let i = cab.linha + 1; i < linhas.length; i++) {
+        const r = linhas[i];
+        if (!r || vazio(r[c('IDENTIFICADOR DA COBRANÇA')])) continue;
+        if (invalida(r[c('ÚLTIMO STATUS')])) { ignoradas++; continue; }
+        const dh = dataHora(r[c('DATA DA AUTORIZAÇÃO')] || r[c('DATA DE CAPTURA')]);
+        const forma = formaStone(r[c('FORMA DE PAGAMENTO')]); // "Debito Pre-pago" conta como débito
+        let bruto = cent(r[c('VALOR BRUTO ATUALIZADO')]);
+        if (bruto === null) bruto = cent(r[c('VALOR BRUTO')]);
+        if (!dh.data || !forma || bruto === null) { avisos.push(`Linha ${i + 1} da Stone não reconhecida.`); continue; }
+        const unificado = Math.abs(cent(r[c('DESCONTO UNIFICADO')]) || 0);
+        const separado = Math.abs(cent(r[c('DESCONTO DE VENDA')]) || 0) + Math.abs(cent(r[c('DESCONTO DE ANTECIPAÇÃO')]) || 0);
+        const taxa = Math.max(unificado, separado);
+        const liq = cent(r[c('VALOR LÍQUIDO')]);
+        vendas.push({
+          uid: 'S:' + texto(r[c('IDENTIFICADOR DA COBRANÇA')]),
+          origem: 'stone', data: dh.data, hora: dh.hora || '', forma,
+          subtipo: texto(r[c('FORMA DE PAGAMENTO')]), bandeira: texto(r[c('BANDEIRA')]),
+          maquininha: texto(r[c('NÚMERO DE SÉRIE')]), parcelas: num(r[c('NÚMERO DE PARCELAS')]) || 1,
+          bruto, taxaExtrato: taxa, liquidoExtrato: liq !== null ? liq : bruto - taxa,
+          prazo: '', status: texto(r[c('ÚLTIMO STATUS')]),
+        });
+      }
+      if (ignoradas) avisos.push(`${ignoradas} venda(s) cancelada(s)/estornada(s) ignorada(s).`);
+      return { vendas, despesas: [], entradas: [], avisos };
+    },
+  });
+
   // 2) VENDAS ITAÚ / REDE (Excel "extrato para simples conferência")
   LEITORES.push({
     tipo: 'vendas_itau',
@@ -5356,6 +5392,8 @@ $('#b-nova-cat').onclick = async () => {
 //  Hub Madora — TELAS DO PONTO
 //  (este arquivo entra dentro do script principal do index.html: usa $, api, modal, toast, est...)
 // =====================================================================
+/** Endereço do site sem ?… (também quando aberto direto do arquivo, na demonstração) */
+const urlDoSite = () => (location.protocol === 'file:' ? location.href.split(/[?#]/)[0] : location.origin + location.pathname);
 const PT_TIPOS = { esqueci_entrada: 'Esqueceu a entrada', esqueci_saida: 'Esqueceu a saída', horario_errado: 'Horário errado', dia_todo: 'Esqueceu o dia todo', gestor: 'Correção do gestor' };
 const PT_DIAS = [[1, 'Segunda'], [2, 'Terça'], [3, 'Quarta'], [4, 'Quinta'], [5, 'Sexta'], [6, 'Sábado'], [7, 'Domingo']];
 const ehFunc = () => est.usuario && est.usuario.papel === 'funcionario';
@@ -5512,6 +5550,7 @@ async function lerQrDoVideo(video, tela) {
   return r ? r.data : null;
 }
 function escanearQr() {
+  if (window.HM_DEMO) return escanearQrDemo();
   let fluxo = null, rodando = true;
   const parar = () => { rodando = false; if (fluxo) fluxo.getTracks().forEach((t) => t.stop()); fluxo = null; };
   modal(`<h2>📷 Escaneie o QR Code</h2>
@@ -5541,6 +5580,22 @@ function escanearQr() {
       await new Promise((r) => setTimeout(r, 200));
     }
   }).then(parar);
+}
+/** Demonstração: a "câmera" mostra o QR que está na tela do caixa e lê sozinha */
+function escanearQrDemo() {
+  let vivo = true;
+  modal(`<h2>📷 Escaneie o QR Code</h2>
+    <div class="scan-box" style="background:#3a3630;display:flex;align-items:center;justify-content:center"><canvas id="sc-demo" style="width:62%;border-radius:10px"></canvas><div class="scan-mira"></div></div>
+    <p class="suave peq" id="sc-msg" style="text-align:center">Lendo o QR Code da tela do caixa…<br><small>(na demonstração a câmera é simulada)</small></p>
+    <div class="modal-acoes"><button class="btn btn-claro" data-a="n">Fechar</button></div>`, (m) => {
+    $('[data-a=n]', m).onclick = () => fecharModal(null);
+    const cod = window.HM_DEMO.qrAtual();
+    const c = $('#sc-demo', m), q = QRGerar(urlDoSite() + '?qr=' + cod), b = 3, px = 6, n = q.n + b * 2;
+    c.width = c.height = n * px;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.fillStyle = '#000';
+    for (let l = 0; l < q.n; l++) for (let k = 0; k < q.n; k++) if (q.escuro(l, k)) ctx.fillRect((k + b) * px, (l + b) * px, px, px);
+    setTimeout(() => { if (!vivo) return; fecharModal(null); baterComQr(cod); }, 1700);
+  }).then(() => { vivo = false; });
 }
 /** Chegou pelo link do QR (câmera do celular): bate o ponto assim que a funcionária estiver dentro */
 function processarQrPendente() {
@@ -5912,7 +5967,7 @@ async function prepararBotaoPontoLogin() {
 }
 // confere de novo de vez em quando (a internet pode mudar com o computador ligado)
 setInterval(() => { if (!$('#tela-login').classList.contains('oculto')) prepararBotaoPontoLogin(); }, 15 * 60000);
-const linkAtalho = (t) => location.origin + location.pathname + '?ponto=' + t.id + '.' + t.token;
+const linkAtalho = (t) => urlDoSite() + '?ponto=' + t.id + '.' + t.token;
 /** Baixa o arquivo "Ponto Madora.url": dois cliques nele abrem o QR em qualquer navegador */
 function baixarAtalho(t) {
   const link = linkAtalho(t);
@@ -6038,7 +6093,7 @@ async function atualizarTelaQr() {
   tq.dados = d;
   const t = Date.parse(d.agora + '-03:00'); if (!Number.isNaN(t)) tq.desvio = t - Date.now();
   tq.fim = Date.now() + d.segundos * 1000;
-  if (d.qr !== tq.qr) { tq.qr = d.qr; desenharQr(location.origin + location.pathname + '?qr=' + d.qr); }
+  if (d.qr !== tq.qr) { tq.qr = d.qr; desenharQr(urlDoSite() + '?qr=' + d.qr); }
   $('#tq-nome').textContent = '🖥️ ' + d.nome;
   $('#tq-dia').textContent = diaLongo(d.hoje);
   // situação do ponto agora
